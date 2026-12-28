@@ -27,13 +27,14 @@ The pictures show example levels.
 
 ## Install
 
-1. Download `multicat-windows-x64.zip` from the [latest release](https://github.com/bo3supersniper/multicat/releases/latest) and unzip it.
-2. Double-click **Install multicat**. Windows asks for permission once.
+1. Download [`multicat-setup.exe`](https://github.com/bo3supersniper/multicat/releases/latest/download/multicat-setup.exe).
+2. Open it. Windows asks for permission once, then multicat starts.
 
 - Needs 64-bit Windows 10 or 11.
 - Channels for apps need a virtual audio driver ([usbip-win2](https://github.com/vadimgrn/usbip-win2)). multicat offers to install it.
 - multicat isn't signed with a paid certificate, so Windows may warn you the first time. Choose **More info**, then **Run anyway**.
-- To remove it, run `setup\uninstall-multicat.ps1` from the same folder.
+- To remove it, run `multicat-setup.exe --uninstall`. Your settings are kept.
+- The zip on the release page holds the same files. multicat uses it to update itself.
 
 ## Updates
 

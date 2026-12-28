@@ -72,6 +72,18 @@ foreach ($f in 'ui\fonts\Inter-OFL.txt', 'ui\icons\LICENSE') { [void]$text.Appen
 
 $zip = "$out\multicat-windows-x64.zip"
 Compress-Archive $app $zip -Force
+# The one file people download: it holds the zip and installs it.
+$setup = [IO.File]::ReadAllText("$PSScriptRoot\setup\Cargo.toml")
+[IO.File]::WriteAllText("$PSScriptRoot\setup\Cargo.toml", ([regex]'(?m)^version = "[^"]+"').Replace($setup, "version = `"$Version`"", 1), $utf8)
+$env:MULTICAT_ZIP = $zip
+$env:CARGO_ENCODED_RUSTFLAGS = "-C", "target-feature=+crt-static", "--remap-path-prefix=$env:USERPROFILE=~" -join [char]0x1f
+$ErrorActionPreference = 'Continue'
+cargo build --release --quiet --manifest-path setup\Cargo.toml --target-dir "$target\setup"; $ok = $LASTEXITCODE -eq 0
+$ErrorActionPreference = 'Stop'
+Remove-Item Env:CARGO_ENCODED_RUSTFLAGS, Env:MULTICAT_ZIP
+if (-not $ok) { Stop-Release 'The setup file could not be built, so nothing was released.' }
+Copy-Item "$target\setup\release\multicat-setup.exe" $out -Force
+
 $info = [ordered]@{ app = 'multicat'; version = $Version; file = 'multicat-windows-x64.zip'; sha256 = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower(); size = (Get-Item $zip).Length; notes = $notes; published = (Get-Date -Format 'yyyy-MM-dd') } | ConvertTo-Json
 [IO.File]::WriteAllText("$out\latest.json", $info, $utf8)
 $p = New-Object Security.Cryptography.ECParameters
@@ -80,7 +92,7 @@ $q = New-Object Security.Cryptography.ECPoint; $q.X = ConvertFrom-HexText $k.x; 
 $sig = [Security.Cryptography.ECDsa]::Create($p).SignData([IO.File]::ReadAllBytes("$out\latest.json"), [Security.Cryptography.HashAlgorithmName]::SHA256)
 [IO.File]::WriteAllText("$out\latest.json.sig", (ConvertTo-HexText $sig), $utf8)
 [IO.File]::WriteAllText("$out\notes.md", "$log`n", $utf8)
-$files = 'multicat-windows-x64.zip', 'latest.json', 'latest.json.sig' | ForEach-Object { "$out\$_" }
+$files = 'multicat-setup.exe', 'multicat-windows-x64.zip', 'latest.json', 'latest.json.sig' | ForEach-Object { "$out\$_" }
 if ($Publish) {
   $gh = "$env:ProgramFiles\GitHub CLI\gh.exe"
   if (-not (Test-Path $gh)) { Stop-Release 'Install the GitHub CLI first: winget install GitHub.cli' }
