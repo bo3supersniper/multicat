@@ -2892,7 +2892,10 @@ fn routes_are_remembered_once_and_forgotten_on_windows_default() {
 
 /// Channels in the user's order: every one that can be shown, and the ones that are.
 fn channel_orders(rows: &[ChannelRow], config: &config::MixerConfig) -> (Vec<i32>, Vec<i32>) {
-    let mut all: Vec<_> = rows.iter().filter(|row| row.hero || row.routable).collect();
+    let mut all: Vec<_> = rows
+        .iter()
+        .filter(|row| row.hero || row.routable || (!row.virtual_id.is_empty() && row.available))
+        .collect();
     all.sort_by_key(|row| config.channel_place(&row.raw_name));
     let shown = all.iter().filter(|row| !row.hidden).map(|row| row.index).collect();
     (all.iter().map(|row| row.index).collect(), shown)
@@ -3345,6 +3348,20 @@ fn run_screenshot_sequence(
             Box::new(|win, _| {
                 win.global::<Ui>().set_page(Page::Mixer);
                 win.global::<WindowActions>().invoke_toggle_compact();
+            }),
+        ),
+        // Last, because it takes the channels away.
+        (
+            "setup",
+            Box::new(|win, m| {
+                win.global::<Ui>().set_page(Page::Mixer);
+                win.global::<Ui>().set_about_open(false);
+                win.global::<WindowActions>().invoke_toggle_compact();
+                let mut m = m.borrow_mut();
+                m.routing = Some(Ok(Rc::new(crate::app_routing::State {
+                    applications: Vec::new(),
+                    targets: Vec::new(),
+                })));
             }),
         ),
     ]);

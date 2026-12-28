@@ -382,6 +382,8 @@ component MixerPanel inherits Rectangle {
     border-color: Theme.line-strong;
     private property <int> count: max(1, MixerState.order.length);
     private property <length> stride: clamp((flick.width + 8px) / count, 84px, 140px);
+    // No channels made yet, or Windows did not load the ones there are.
+    private property <bool> missing: MixerState.order.length <= 1 && MixerState.hidden-count == 0;
 
     function aim(x: length, y: length) {
         AppsState.drag-x = x;
@@ -506,6 +508,45 @@ component MixerPanel inherits Rectangle {
                         color: Theme.dim;
                         font-size: Theme.font-small;
                         wrap: word-wrap;
+                    }
+                }
+                if root.missing: Rectangle {
+                    x: MixerState.order.length * root.stride;
+                    width: parent.width - self.x;
+                    height: parent.height;
+                    border-radius: 14px;
+                    background: Theme.recessed;
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 20px;
+                        spacing: 12px;
+                        Text {
+                            text: SettingsState.virtual-devices.length == 0 ? "Add your channels" : "Your channels aren't loaded";
+                            color: Theme.text;
+                            font-size: 18px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        Text {
+                            text: SettingsState.virtual-status != "" ? SettingsState.virtual-status
+                                : SettingsState.virtual-devices.length == 0 ? "System, Game, Voice Chat, Music and Browser, each with its own volume. You can rename or hide them later."
+                                : "Windows needs a moment to connect them.";
+                            color: Theme.dim;
+                            font-size: Theme.font-small;
+                            horizontal-alignment: center;
+                            wrap: word-wrap;
+                        }
+                        HorizontalLayout {
+                            alignment: center;
+                            Button {
+                                text: SettingsState.virtual-busy ? "Adding…" : SettingsState.virtual-devices.length == 0 ? "Add channels" : "Try again";
+                                kind: ButtonKind.primary;
+                                h: 38px;
+                                enabled: !SettingsState.virtual-busy && !SettingsState.elgato-install-busy;
+                                clicked => { SettingsState.virtual-preset(0); }
+                            }
+                        }
                     }
                 }
                 if flick.content-width > flick.width + 1px && flick.content-x > flick.width - flick.content-width + 1px: Rectangle {

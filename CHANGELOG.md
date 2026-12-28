@@ -1,5 +1,13 @@
 # Updates
 
+## 0.2.1 (27 December 2026)
+- **Add channels in one click.** Only the mic showing? The mixer now has a button for the rest.
+- **Says what's wrong.** If channels can't load, you see why and can try again.
+- **One setup file.** Open multicat-setup.exe. Nothing to unzip.
+
+Also in this version:
+- Fixed: a new install on a PC with the Elgato driver never offered System, Game, Voice Chat, Music and Browser.
+
 ## 0.2.0 (27 December 2026)
 - **Apps live on their channels.** Drag an app's icon to a channel, or click it and pick one. multicat remembers and puts it back every time.
 - **A friendlier look.** Rounder, calmer and in plain words: one fader for what you hear, one for what your stream hears.
@@ -9,7 +17,7 @@
 
 Also in this version:
 - multicat checks for new versions once a day. You can turn that off in Settings, under About.
-- Much less work for the processor: the screen redraws 30 times a second instead of at your display's full rate, and stops when a game or another window covers it.
+- Less work for the processor: the screen redraws 30 times a second instead of at your display's full rate, and stops when a game or another window covers it.
 - The camera preview rests while multicat is hidden, so the camera is no longer kept on for nothing.
 - One "Everything" strip holds both overall volumes, and the outputs sit under the mixer.
 

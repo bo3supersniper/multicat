@@ -92,7 +92,11 @@ pub(super) fn wire(window: &MainWindow, mixer: &Rc<RefCell<Mixer>>, first_run: b
         let (window, mixer, apply) = (window.as_weak(), mixer.clone(), apply.clone());
         settings.on_virtual_preset(move |preset| {
             let mut config = mixer.borrow().config.virtual_mixer.clone();
-            if config.setup_finished {
+            if !config.devices.is_empty() {
+                // Channels that exist but are not loaded: try the same ones again.
+                if mixer.borrow().virtual_graph.is_none() {
+                    apply(config);
+                }
                 return;
             }
             match add_preset(&mut config, preset) {
@@ -332,9 +336,9 @@ fn wire_service(window: &MainWindow) {
         settings.set_virtual_service_installed(installed);
         settings.set_virtual_service_status(
             if installed {
-                "multicat's virtual audio service is installed. Uninstall it with packaging\\uninstall-multicat.ps1."
+                "Installed. To remove multicat, run multicat-setup.exe --uninstall."
             } else {
-                "Run packaging\\install-multicat.ps1 as administrator to install multicat's virtual audio service."
+                "Not installed. Open multicat-setup.exe to add it."
             }
             .into(),
         );
