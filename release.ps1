@@ -1,14 +1,15 @@
 <#
 Makes a new version of multicat that running copies can update to.
 
-  .\release.ps1 -Version 0.3.0
+  .\release.ps1 -Version 0.3.0            makes it, ready to look at
+  .\release.ps1 -Version 0.3.0 -Publish   also puts it on GitHub
 
 Write the new version's part of CHANGELOG.md first. Its bold lines are the key features multicat
 shows after updating. This tests, builds, packs and signs everything into the "release" folder.
-Nothing is put online: upload the files it names to a GitHub release with the tag v0.3.0.
+Nothing is put online without -Publish, which needs the GitHub CLI (gh).
 #>
 param(
-  [Parameter(Mandatory)][string]$Version,
+  [Parameter(Mandatory)][string]$Version, [switch]$Publish,
   [string]$KeyFile = (Join-Path $env:USERPROFILE '.perch\signing-key.json') # the maker's key, shared with Perch
 )
 $ErrorActionPreference = 'Stop'
@@ -79,5 +80,14 @@ $q = New-Object Security.Cryptography.ECPoint; $q.X = ConvertFrom-HexText $k.x; 
 $sig = [Security.Cryptography.ECDsa]::Create($p).SignData([IO.File]::ReadAllBytes("$out\latest.json"), [Security.Cryptography.HashAlgorithmName]::SHA256)
 [IO.File]::WriteAllText("$out\latest.json.sig", (ConvertTo-HexText $sig), $utf8)
 [IO.File]::WriteAllText("$out\notes.md", "$log`n", $utf8)
+$files = 'multicat-windows-x64.zip', 'latest.json', 'latest.json.sig' | ForEach-Object { "$out\$_" }
+if ($Publish) {
+  $gh = "$env:ProgramFiles\GitHub CLI\gh.exe"
+  if (-not (Test-Path $gh)) { Stop-Release 'Install the GitHub CLI first: winget install GitHub.cli' }
+  & $gh release create "v$Version" @files --repo bo3supersniper/multicat --title "multicat $Version" --notes-file "$out\notes.md"
+  if ($LASTEXITCODE -ne 0) { Stop-Release 'GitHub did not accept the release.' }
+  Write-Host "multicat $Version is published." -ForegroundColor Green
+  exit 0
+}
 Write-Host "multicat $Version is ready. Upload these to https://github.com/bo3supersniper/multicat/releases/new?tag=v$Version" -ForegroundColor Green
-'multicat-windows-x64.zip', 'latest.json', 'latest.json.sig' | ForEach-Object { Write-Host "  $out\$_" }
+$files | ForEach-Object { Write-Host "  $_" }
