@@ -2,6 +2,7 @@
 
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
@@ -14,7 +15,24 @@ const PREVIEW_STARTING: i32 = 1;
 const PREVIEW_LIVE: i32 = 2;
 const PREVIEW_NAPPING: i32 = 3;
 
-pub(super) fn wire(window: &MainWindow) {
+type Picture = slint::SharedPixelBuffer<slint::Rgba8Pixel>;
+/// The newest picture, waiting for the window to be drawn anyway.
+static WAITING: Mutex<Option<Picture>> = Mutex::new(None);
+
+/// Shows the newest camera picture together with the meters, so both cost one redraw.
+pub(super) fn show_waiting(window: &MainWindow, frame_free: &AtomicBool) {
+    let waiting = WAITING.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(picture) = waiting {
+        let cs = window.global::<CameraState>();
+        cs.set_frame(Image::from_rgba8(picture));
+        if cs.get_preview_on() {
+            cs.set_preview_state(PREVIEW_LIVE);
+        }
+        frame_free.store(true, Ordering::Release);
+    }
+}
+
+pub(super) fn wire(window: &MainWindow) -> Arc<AtomicBool> {
     let cs = window.global::<CameraState>();
     publish(window, &Snapshot::default());
 
@@ -33,28 +51,30 @@ pub(super) fn wire(window: &MainWindow) {
     let weak = window.as_weak();
     let free = frame_free.clone();
     let on_preview = move |event: PreviewEvent| {
-        let weak = weak.clone();
-        let free = free.clone();
-        let _ = slint::invoke_from_event_loop(move || {
-            let Some(win) = weak.upgrade() else {
-                free.store(true, Ordering::Release);
+        let event = match event {
+            PreviewEvent::Frame(picture) => {
+                *WAITING.lock().unwrap_or_else(|e| e.into_inner()) = Some(picture);
                 return;
-            };
+            }
+            event => event,
+        };
+        // A picture from before the change no longer counts.
+        WAITING.lock().unwrap_or_else(|e| e.into_inner()).take();
+        free.store(true, Ordering::Release);
+        let weak = weak.clone();
+        let _ = slint::invoke_from_event_loop(move || {
+            let Some(win) = weak.upgrade() else { return };
             let cs = win.global::<CameraState>();
             match event {
                 PreviewEvent::Off => cs.set_preview_state(PREVIEW_OFF),
                 PreviewEvent::Starting => cs.set_preview_state(PREVIEW_STARTING),
                 PreviewEvent::Napping => cs.set_preview_state(PREVIEW_NAPPING),
-                PreviewEvent::Frame(buffer) => {
-                    cs.set_frame(Image::from_rgba8(buffer));
-                    cs.set_preview_state(PREVIEW_LIVE);
-                    free.store(true, Ordering::Release);
-                }
+                PreviewEvent::Frame(_) => {}
             }
         });
     };
 
-    let camera = Rc::new(Camera::start(on_snapshot, on_preview, frame_free));
+    let camera = Rc::new(Camera::start(on_snapshot, on_preview, frame_free.clone()));
     camera.set_preview(cs.get_preview_on());
 
     let cam = camera.clone();
@@ -72,6 +92,7 @@ pub(super) fn wire(window: &MainWindow) {
     let cam = camera.clone();
     cs.on_set_preview(move |on| cam.set_preview(on));
     cs.on_reset(move || camera.reset());
+    frame_free
 }
 
 fn publish(window: &MainWindow, snap: &Snapshot) {

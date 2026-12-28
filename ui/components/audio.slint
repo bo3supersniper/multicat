@@ -81,37 +81,45 @@ export component Fader inherits Rectangle {
     }
 }
 
+/// One bar of a meter. Nothing here clips to round corners or fades a group: either one costs an
+/// extra picture in memory for every bar, each time the levels move.
+component LevelBar inherits Rectangle {
+    in property <float> level;
+    in property <float> peak;
+    in property <float> shade;
+    Rectangle {
+        border-radius: 1.5px;
+        background: Theme.surface-3;
+        opacity: root.shade;
+    }
+    Rectangle {
+        x: 0px;
+        width: parent.width * clamp(root.level, 0, 1);
+        clip: true;
+        Rectangle {
+            x: 0px;
+            width: root.width;
+            border-radius: 1.5px;
+            background: @linear-gradient(90deg, Theme.ok 0%, Theme.ok 72%, Theme.warn 88%, Theme.danger 100%);
+            opacity: root.shade;
+        }
+    }
+    Rectangle {
+        x: max(0px, parent.width * clamp(root.peak, 0, 1) - 2px);
+        width: root.peak > 0.02 ? 2px : 0px;
+        background: root.peak > 0.88 ? Theme.danger : Theme.text;
+        opacity: 0.8 * root.shade;
+    }
+}
+
 export component HMeter inherits Rectangle {
     in property <float> left;
     in property <float> right;
     in property <float> peak;
     in property <bool> dim: false;
     in property <length> bar-h: 4px;
+    private property <float> shade: dim ? 0.35 : 1.0;
     height: bar-h * 2 + 2px;
-    opacity: dim ? 0.35 : 1.0;
-    for lvl[i] in [root.left, root.right]: Rectangle {
-        y: i * (root.bar-h + 2px);
-        height: root.bar-h;
-        border-radius: 1.5px;
-        background: Theme.surface-3;
-        clip: true;
-        Rectangle {
-            x: 0px;
-            width: parent.width * clamp(lvl, 0, 1);
-            clip: true;
-            border-radius: 1.5px;
-            Rectangle {
-                x: 0px;
-                width: root.width;
-                background: @linear-gradient(90deg, Theme.ok 0%, Theme.ok 72%, Theme.warn 88%, Theme.danger 100%);
-            }
-        }
-        if root.peak > 0.02: Rectangle {
-            x: max(0px, parent.width * clamp(root.peak, 0, 1) - 2px);
-            width: 2px;
-            height: parent.height;
-            background: root.peak > 0.88 ? Theme.danger : Theme.text;
-            opacity: 0.8;
-        }
-    }
+    LevelBar { y: 0px; height: root.bar-h; level: root.left; peak: root.peak; shade: root.shade; }
+    LevelBar { y: root.bar-h + 2px; height: root.bar-h; level: root.right; peak: root.peak; shade: root.shade; }
 }

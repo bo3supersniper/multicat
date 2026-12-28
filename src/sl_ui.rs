@@ -548,7 +548,7 @@ impl View {
         let hz = match self {
             // multicat: every picture redraws the whole window, so 30 a second, not the display's rate.
             Self::Main | Self::Quick => hz.min(30),
-            Self::Beside => hz.min(12),
+            Self::Beside => hz.min(10),
             Self::Hidden => return Duration::from_millis(100),
         };
         Duration::from_micros(1_000_000 / u64::from(hz))
@@ -556,6 +556,8 @@ impl View {
 
     fn configure(self, controls: &audio::Controls, hz: u32) -> Duration {
         let interval = self.interval(hz);
+        crate::camera::PICTURE_EVERY_MS
+            .store(interval.as_millis() as u32, std::sync::atomic::Ordering::Relaxed);
         controls.set_ui_interval((self != Self::Hidden).then_some(interval), snapshot_ready);
         interval
     }
@@ -565,7 +567,7 @@ impl View {
 fn quick_mixer_caps_polling_and_restores_display_cadence() {
     assert_eq!(View::Main.interval(240), Duration::from_micros(33333));
     assert_eq!(View::Main.interval(24), Duration::from_micros(41666));
-    assert_eq!(View::Beside.interval(240), Duration::from_micros(83333));
+    assert_eq!(View::Beside.interval(240), Duration::from_micros(100_000));
     assert_eq!(View::Quick.interval(240), Duration::from_micros(33333));
     assert_eq!(View::Hidden.interval(240), Duration::from_millis(100));
 }
@@ -691,6 +693,7 @@ pub fn run(
         None => prepare(),
     };
     let mixer = Rc::new(RefCell::new(mixer));
+    draw_without_waiting(window.window());
     let mini_window = Rc::new(QuickMixer::default());
     ACTIVE_UI.set(Some(ActiveUi {
         window: window.as_weak(),
@@ -796,9 +799,7 @@ pub fn run(
     wire_mixer_callbacks(&window, &mixer, &models, mini_window.clone());
     wire_mic_callbacks(&window, &mixer, mini_window.clone());
     wire_about(&window);
-    if interactive {
-        camera_ui::wire(&window);
-    }
+    let camera_free = if interactive { camera_ui::wire(&window) } else { Default::default() };
     effects::wire_callbacks(&window, &mixer);
     let _library_timer = library::wire(&window, &mixer, interactive);
     wire_apps_callbacks(&window, &mixer, &models);
@@ -864,10 +865,19 @@ pub fn run(
     }
     let mut view = if start_hidden { View::Hidden } else { View::Main };
     let initial_interval = view.configure(&mixer.borrow().controls, display_hz);
+    let mut last_tick: Option<Instant> = None;
     let tick = Rc::new(RefCell::new(move |cmd: TrayCommand| {
         let Some(win) = win_weak.upgrade() else {
             return;
         };
+        // The clock and new sound levels both ask for this. One redraw is enough for both.
+        if cmd == TrayCommand::None {
+            let pause = view.interval(display_hz) * 7 / 10;
+            if last_tick.is_some_and(|t| t.elapsed() < pause) {
+                return;
+            }
+        }
+        last_tick = Some(Instant::now());
         let mut m = m_tick.borrow_mut();
 
         attach_tray(&win, &mut m);
@@ -892,6 +902,7 @@ pub fn run(
                 if let Some(mini) = current {
                     let _ = mini.hide();
                 } else if let Ok(mini) = MiniMixerWindow::new() {
+                    draw_without_waiting(mini.window());
                     let slot = Rc::downgrade(&mini_window);
                     mini.window().on_close_requested(move || {
                         if let Some(slot) = slot.upgrade() {
@@ -987,6 +998,9 @@ pub fn run(
         let routing_pending = m.routing_update.is_some();
         let received_report = m.tick_backend();
 
+        if visible {
+            camera_ui::show_waiting(&win, &camera_free);
+        }
         if view != View::Hidden {
             win.global::<SettingsState>().set_update_waiting(m.updater.waiting());
             let muted = m.mic_muted();
@@ -3199,6 +3213,22 @@ fn pretend_devices(win: &MainWindow) {
 }
 
 /// Draws the window with an example setup, uses it the way a mouse would, and saves pictures.
+/// By default every redraw waits for the display's next refresh, and some graphics drivers keep the
+/// processor busy for all of that wait. multicat already limits how often it redraws, and Windows
+/// puts finished pictures on screen whole, so there is nothing to wait for.
+fn draw_without_waiting(window: &slint::Window) {
+    let _ = window.set_rendering_notifier(|state, api| {
+        let slint::RenderingState::RenderingSetup = state else { return };
+        let slint::GraphicsAPI::NativeOpenGL { get_proc_address } = api else { return };
+        let set = get_proc_address(c"wglSwapIntervalEXT");
+        // Windows answers small numbers instead of null for some missing functions.
+        if (set as isize) > 3 {
+            let set: unsafe extern "system" fn(i32) -> i32 = unsafe { std::mem::transmute(set) };
+            unsafe { set(0) };
+        }
+    });
+}
+
 fn run_screenshot_sequence(
     window: &MainWindow,
     mixer: &Rc<RefCell<Mixer>>,
@@ -3387,6 +3417,37 @@ fn run_screenshot_sequence(
                 }),
             ));
         }
+    }
+
+    // How much processor time drawing costs: `MULTICAT_PACE` is redraws a second.
+    if let Some(pace) =
+        std::env::var("MULTICAT_PACE").ok().and_then(|p| p.parse::<f64>().ok()).filter(|p| *p > 0.)
+    {
+        let timer = Timer::default();
+        let (weak, mut count) = (window.as_weak(), 0u32);
+        pretend_devices(window);
+        timer.start(TimerMode::Repeated, Duration::from_secs_f64(1. / pace), move || {
+            let Some(win) = weak.upgrade() else { return };
+            count += 1;
+            let level = (count % 20) as f32 / 20.;
+            let ms = win.global::<MixerState>();
+            ms.set_monitor_l(level);
+            if std::env::var_os("MULTICAT_PICTURES").is_some() {
+                pretend_devices(&win);
+            }
+            let rows = ms.get_channels();
+            for index in 0..rows.row_count() {
+                if let Some(mut row) = rows.row_data(index) {
+                    row.level_l = level;
+                    rows.set_row_data(index, row);
+                }
+            }
+            if f64::from(count) >= pace * 8. {
+                let _ = slint::quit_event_loop();
+            }
+        });
+        slint::run_event_loop_until_quit()?;
+        return Ok(());
     }
 
     let dir = dir.to_path_buf();

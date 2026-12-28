@@ -7,14 +7,14 @@
 //! - the preview thread opens its own source + source reader only while preview is on. If the
 //!   camera is busy in another app it reports `Napping` and retries quietly.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Graphics::Imaging::{BitmapBufferAccessMode, BitmapPixelFormat, BitmapSize};
 use windows::Media::Capture::Frames::{
-    MediaFrameReader, MediaFrameReaderAcquisitionMode, MediaFrameReaderStartStatus,
+    MediaFrameReader, MediaFrameReaderAcquisitionMode, MediaFrameReference, MediaFrameReaderStartStatus,
     MediaFrameSourceGroup, MediaFrameSourceKind,
 };
 use windows::Media::Capture::{
@@ -34,7 +34,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFEnumDeviceSources, MFSTARTUP_FULL, MFStartup,
 };
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree};
-use windows::Win32::System::WinRT::IMemoryBufferByteAccess;
+use windows::Win32::System::WinRT::{IBufferByteAccess, IMemoryBufferByteAccess};
 use windows::core::{Interface, PWSTR};
 
 /// The five controls on the camera card, in UI order.
@@ -428,7 +428,13 @@ fn control_thread(rx: Receiver<Command>, on_snapshot: impl Fn(Snapshot)) {
 // ---------------------------------------------------------------------------------------------
 // Preview thread
 
-const PREVIEW_TARGET_WIDTH: u32 = 960;
+const PREVIEW_TARGET_WIDTH: u32 = 640;
+
+/// How long the preview waits between pictures. Longer while another window is in use.
+pub static PICTURE_EVERY_MS: AtomicU32 = AtomicU32::new(33);
+
+/// Set once a camera's own pictures turn out to be unreadable, so Windows converts them instead.
+static CONVERT: AtomicBool = AtomicBool::new(false);
 
 /// Preview through WinRT `MediaCapture` in `SharedReadOnly` mode. multicat only *watches* the
 /// camera stream and never takes control of it, so OBS / Discord can always open the camera,
@@ -436,6 +442,9 @@ const PREVIEW_TARGET_WIDTH: u32 = 960;
 struct Preview {
     capture: MediaCapture,
     reader: MediaFrameReader,
+    /// Pictures arrive the way the camera sends them. Having Windows convert all 60 a second cost
+    /// half a processor core; making the few that are shown small here costs almost nothing.
+    raw: bool,
 }
 
 fn fail(message: &str) -> windows::core::Error {
@@ -488,7 +497,16 @@ impl Preview {
         }
         let source = color.ok_or_else(|| fail("no color stream"))?;
 
-        // Ask the reader for BGRA scaled to ~960 px wide: sharp enough for the card, cheap to copy.
+        let known = source
+            .CurrentFormat()
+            .and_then(|f| f.Subtype())
+            .is_ok_and(|kind| Packing::of(&kind.to_string()).is_some());
+        if known && !CONVERT.load(Ordering::Relaxed) {
+            let reader = capture.CreateFrameReaderAsync(&source)?.join()?;
+            return Self::begin(capture, reader, true);
+        }
+
+        // Ask the reader for small BGRA pictures: sharp enough for the card, cheap to copy.
         let (w, h) = source
             .CurrentFormat()
             .and_then(|f| {
@@ -505,17 +523,33 @@ impl Preview {
                 BitmapSize { Width: out_w, Height: out_h },
             )?
             .join()?;
+        Self::begin(capture, reader, false)
+    }
+
+    fn begin(
+        capture: MediaCapture,
+        reader: MediaFrameReader,
+        raw: bool,
+    ) -> windows::core::Result<Self> {
         reader.SetAcquisitionMode(MediaFrameReaderAcquisitionMode::Realtime)?;
         let status = reader.StartAsync()?.join()?;
         if status != MediaFrameReaderStartStatus::Success {
             return Err(fail(&format!("frame reader start status {}", status.0)));
         }
-        Ok(Self { capture, reader })
+        Ok(Self { capture, reader, raw })
     }
 
     /// The newest frame, if a new one has arrived.
     fn latest(&self) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
         let frame = self.reader.TryAcquireLatestFrame().ok()?;
+        if self.raw {
+            let picture = raw_picture(&frame).ok().flatten();
+            let _ = frame.Close();
+            if picture.is_none() {
+                CONVERT.store(true, Ordering::Relaxed);
+            }
+            return picture;
+        }
         let result = (|| -> windows::core::Result<Option<_>> {
             let bitmap = frame.VideoMediaFrame()?.SoftwareBitmap()?;
             if bitmap.BitmapPixelFormat()? != BitmapPixelFormat::Bgra8 {
@@ -555,6 +589,130 @@ impl Drop for Preview {
         let _ = self.reader.Close();
         let _ = self.capture.Close();
     }
+}
+
+/// How a camera lays out brightness and color.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Packing {
+    Uyvy,
+    Yuy2,
+    Nv12,
+}
+
+impl Packing {
+    fn of(kind: &str) -> Option<Self> {
+        // Windows names some formats, and gives the id of others.
+        match kind.trim_matches(['{', '}']).to_ascii_uppercase().as_str() {
+            "UYVY" | "59565955-0000-0010-8000-00AA00389B71" => Some(Self::Uyvy),
+            "YUY2" | "32595559-0000-0010-8000-00AA00389B71" => Some(Self::Yuy2),
+            "NV12" | "3231564E-0000-0010-8000-00AA00389B71" => Some(Self::Nv12),
+            _ => None,
+        }
+    }
+}
+
+fn raw_picture(
+    frame: &MediaFrameReference,
+) -> windows::core::Result<Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>>> {
+    let format = frame.Format()?;
+    let Some(packing) = Packing::of(&format.Subtype()?.to_string()) else { return Ok(None) };
+    if let Ok(bitmap) = frame.VideoMediaFrame().and_then(|f| f.SoftwareBitmap()) {
+        let (w, h) = (bitmap.PixelWidth()? as usize, bitmap.PixelHeight()? as usize);
+        let buffer = bitmap.LockBuffer(BitmapBufferAccessMode::Read)?;
+        let plane = buffer.GetPlaneDescription(0)?;
+        let color = if packing == Packing::Nv12 { buffer.GetPlaneDescription(1)? } else { plane };
+        let reference = buffer.CreateReference()?;
+        let access: IMemoryBufferByteAccess = reference.cast()?;
+        let mut data = std::ptr::null_mut();
+        let mut len = 0u32;
+        let out = unsafe {
+            access.GetBuffer(&mut data, &mut len)?;
+            let bytes = std::slice::from_raw_parts(data, len as usize);
+            if plane.StartIndex < 0 || plane.Stride <= 0 || color.StartIndex < 0 {
+                None
+            } else {
+                shrink(
+                    bytes.get(plane.StartIndex as usize..).unwrap_or(&[]),
+                    bytes.get(color.StartIndex as usize..).unwrap_or(&[]),
+                    packing,
+                    (w, h),
+                    plane.Stride as usize,
+                )
+            }
+        };
+        let _ = reference.Close();
+        let _ = buffer.Close();
+        return Ok(out);
+    }
+    let video = format.VideoFormat()?;
+    let (w, h) = (video.Width()? as usize, video.Height()? as usize);
+    // The memory belongs to this frame, so it has to outlive the reading.
+    let holder = frame.BufferMediaFrame()?;
+    let buffer = holder.Buffer()?;
+    let access: IBufferByteAccess = buffer.cast()?;
+    let (start, length) = (unsafe { access.Buffer()? }, buffer.Length()? as usize);
+    let bytes = unsafe { std::slice::from_raw_parts(start, length) };
+    let pitch = if packing == Packing::Nv12 { w } else { w * 2 };
+    let color = if packing == Packing::Nv12 { bytes.get(pitch * h..).unwrap_or(&[]) } else { bytes };
+    let out = shrink(bytes, color, packing, (w, h), pitch);
+    drop(holder);
+    Ok(out)
+}
+
+/// Makes a camera's picture small, about `PREVIEW_TARGET_WIDTH` wide, and turns it into RGBA.
+fn shrink(
+    luma: &[u8],
+    color: &[u8],
+    packing: Packing,
+    (w, h): (usize, usize),
+    pitch: usize,
+) -> Option<slint::SharedPixelBuffer<slint::Rgba8Pixel>> {
+    let step = (w / PREVIEW_TARGET_WIDTH as usize).max(1);
+    let (out_w, out_h) = (w / step, h / step);
+    let nv12 = packing == Packing::Nv12;
+    let color_rows = if nv12 { h / 2 } else { h };
+    if out_w == 0
+        || out_h == 0
+        || pitch < if nv12 { w } else { w * 2 }
+        || luma.len() < pitch * h
+        || color.len() < pitch * color_rows
+    {
+        return None;
+    }
+    // Where brightness starts and how far apart it is, then blue and red within two pixels.
+    let (first, wide, blue, red) = match packing {
+        Packing::Uyvy => (1, 2, 0, 2),
+        Packing::Yuy2 => (0, 2, 1, 3),
+        Packing::Nv12 => (0, 1, 0, 1),
+    };
+    // HD cameras use one set of color weights, smaller pictures the older one.
+    let (rv, gu, gv, bu) = if h >= 720 { (459, 55, 136, 541) } else { (409, 100, 208, 516) };
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(out_w as u32, out_h as u32);
+    let next = usize::from(step > 1);
+    for (y, line) in out.make_mut_slice().chunks_exact_mut(out_w).enumerate() {
+        let top = y * step;
+        let a = &luma[top * pitch..][..pitch];
+        let b = &luma[(top + next) * pitch..][..pitch];
+        let c = &color[if nv12 { (top / 2).min(color_rows - 1) } else { top } * pitch..][..pitch];
+        for (x, pixel) in line.iter_mut().enumerate() {
+            let left = x * step;
+            let (p, q) = (left * wide + first, (left + next) * wide + first);
+            // Four neighbours together, so fine detail doesn't shimmer.
+            let light = i32::from(a[p]) + i32::from(a[q]) + i32::from(b[p]) + i32::from(b[q]);
+            let pair = (left & !1) * wide;
+            let (Some(&u), Some(&v)) = (c.get(pair + blue), c.get(pair + red)) else { continue };
+            let (u, v) = (i32::from(u) - 128, i32::from(v) - 128);
+            let light = (light - 64) * 298 / 4 + 128;
+            let byte = |value: i32| (value >> 8).clamp(0, 255) as u8;
+            *pixel = slint::Rgba8Pixel {
+                r: byte(light + rv * v),
+                g: byte(light - gu * u - gv * v),
+                b: byte(light + bu * u),
+                a: 255,
+            };
+        }
+    }
+    Some(out)
 }
 
 fn bgra_to_rgba(
@@ -631,8 +789,10 @@ fn preview_thread(
                 if frame_free.swap(false, Ordering::AcqRel) {
                     on_preview(PreviewEvent::Frame(frame));
                 }
-                // multicat: 30 pictures a second is plenty for a preview card.
-                std::thread::sleep(Duration::from_millis(28));
+                let pause = PICTURE_EVERY_MS.load(Ordering::Relaxed).saturating_sub(4);
+                std::thread::sleep(Duration::from_millis(pause.into()));
+            } else if preview.raw && CONVERT.load(Ordering::Relaxed) {
+                break;
             } else {
                 let quiet = last_frame.elapsed();
                 if quiet > Duration::from_secs(3) && !napping {
@@ -720,6 +880,65 @@ mod tests {
         println!("brightness {} -> {} (wanted {target})", before.value, after.value);
         assert_eq!(after.value, target);
         assert!(device.write(Control::Brightness, before.value, before.auto));
+    }
+
+    #[test]
+    fn shrinks_every_camera_layout_to_the_same_colors() {
+        // Mid red at 1280x720: brightness 63, blue 102, red 240.
+        let (w, h) = (1280usize, 720usize);
+        let packed = |four: [u8; 4]| four.repeat(w / 2 * h);
+        let uyvy = packed([102, 63, 240, 63]);
+        let yuy2 = packed([63, 102, 63, 240]);
+        let light = vec![63u8; w * h];
+        let color = [102u8, 240].repeat(w / 2 * h / 2);
+        let pictures = [
+            shrink(&uyvy, &uyvy, Packing::Uyvy, (w, h), w * 2),
+            shrink(&yuy2, &yuy2, Packing::Yuy2, (w, h), w * 2),
+            shrink(&light, &color, Packing::Nv12, (w, h), w),
+        ]
+        .map(Option::unwrap);
+        for picture in &pictures {
+            assert_eq!((picture.width(), picture.height()), (640, 360));
+            assert_eq!(picture.as_slice(), pictures[0].as_slice());
+        }
+        let red = pictures[0].as_slice()[1000];
+        assert!(red.r > 245 && red.g < 10 && red.b < 10, "{red:?}");
+        assert!(shrink(&uyvy[..100], &uyvy, Packing::Uyvy, (w, h), w * 2).is_none());
+        assert_eq!(Packing::of("{59565955-0000-0010-8000-00AA00389B71}"), Some(Packing::Uyvy));
+        assert_eq!(Packing::of("MJPG"), None);
+    }
+
+    /// Needs a real camera. Counts pictures and processor time; nothing is kept or shown.
+    #[test]
+    #[ignore]
+    fn camera_hardware_preview_cost() {
+        use windows::Win32::Foundation::FILETIME;
+        use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+        let cpu = || {
+            let [mut a, mut b, mut kernel, mut user] = [FILETIME::default(); 4];
+            unsafe { GetProcessTimes(GetCurrentProcess(), &mut a, &mut b, &mut kernel, &mut user) }
+                .unwrap();
+            [kernel, user]
+                .map(|t| (u64::from(t.dwHighDateTime) << 32) + u64::from(t.dwLowDateTime))
+                .iter()
+                .sum::<u64>() as f64
+                / 1e7
+        };
+        assert!(init_media_foundation());
+        for convert in [true, false] {
+            CONVERT.store(convert, Ordering::Relaxed);
+            let preview = Preview::open().expect("no camera");
+            std::thread::sleep(Duration::from_secs(1));
+            let (start, used, mut shown) = (Instant::now(), cpu(), 0);
+            while start.elapsed() < Duration::from_secs(5) {
+                shown += usize::from(preview.latest().is_some());
+                std::thread::sleep(Duration::from_millis(29));
+            }
+            let cores = (cpu() - used) / start.elapsed().as_secs_f64();
+            println!("converted by Windows: {convert}, {shown} pictures, {cores:.3} cores");
+            assert_eq!(CONVERT.load(Ordering::Relaxed), convert, "raw pictures were unreadable");
+            assert!(shown > 50);
+        }
     }
 
     #[test]

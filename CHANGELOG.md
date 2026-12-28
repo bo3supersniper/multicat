@@ -1,5 +1,13 @@
 # Updates
 
+## 0.2.2 (27 December 2026)
+- **Lighter on your processor.** The camera preview needs about a quarter of the work it did before.
+- **Quicker level meters.** They move the same way, with far less drawing behind them.
+
+Also in this version:
+- The camera preview is drawn together with the meters, and less often while you use another window.
+- Drawing no longer keeps the processor busy waiting for your display.
+
 ## 0.2.1 (27 December 2026)
 - **Add channels in one click.** Only the mic showing? The mixer now has a button for the rest.
 - **Says what's wrong.** If channels can't load, you see why and can try again.
