@@ -1,0 +1,2 @@
+# Checks that an update came from you. Written by release.ps1 -Setup. Safe to share.
+9a1d2e1e034d66cdcfb3c31e5b06fa3417702d533eebd837056cd3abb5b17940230cb18edddb21fc2ea5c557930497b43c80544df94623366ff2adafe2b29c5a

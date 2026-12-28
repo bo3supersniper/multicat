@@ -1,0 +1,2 @@
+# Where multicat looks for new versions. The files there are made by release.ps1.
+https://github.com/bo3supersniper/multicat/releases/latest/download/
