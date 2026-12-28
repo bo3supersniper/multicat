@@ -1,0 +1,171 @@
+import { Theme } from "theme.slint";
+import { Ui, Page, EffectModule, EffectBus, EffectParam, WindowActions, TrayCommand, MixerState, MicState, EffectsState, AppsState, SettingsState, ChannelRow, AppIconItem, VstRow, AppSessionRow, AppColumnRow, CameraState, CamControl } from "state.slint";
+import { Palette } from "std-widgets.slint";
+import { HomePage } from "home/home.slint";
+import { AboutSheet, AboutState } from "about/about.slint";
+import { Icons } from "icons.slint";
+import { TitleBar, Banner, Toast } from "shell/shell.slint";
+import { MixerPage } from "mixer/mixer.slint";
+import { MicrophonePage } from "microphone/microphone.slint";
+import { EffectsPage } from "effects/effects.slint";
+import { SettingsPage } from "settings/settings.slint";
+import { WelcomePage } from "welcome/welcome.slint";
+import { MiniMixerWindow, CompactMixer } from "tray/mini-mixer.slint";
+import { Button, ButtonKind } from "components/basics.slint";
+
+export {
+    Theme,
+    Ui, Page, EffectModule, EffectBus, EffectParam, WindowActions, TrayCommand, Icons,
+    MixerState, MicState, EffectsState, AppsState, SettingsState,
+    ChannelRow, AppIconItem, VstRow, AppSessionRow, AppColumnRow,
+    MiniMixerWindow,
+    CameraState, CamControl, AboutState,
+}
+
+export component MainWindow inherits Window {
+    title: "multicat";
+    icon: @image-url("../assets/multicat-icon.png");
+    no-frame: true;
+    preferred-width: 1240px;
+    preferred-height: 780px;
+    min-width: Ui.compact ? 340px : 1000px;
+    min-height: Ui.compact ? 320px : 640px;
+    background: Theme.backdrop;
+    default-font-family: Theme.font-family;
+    // The built-in text boxes follow the theme too.
+    init => { Palette.color-scheme = Theme.base.light ? ColorScheme.light : ColorScheme.dark; }
+    changed light => { Palette.color-scheme = Theme.base.light ? ColorScheme.light : ColorScheme.dark; }
+    property <bool> light: Theme.base.light;
+
+    FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Escape && SettingsState.whats-new-open {
+                SettingsState.whats-new-open = false;
+                return accept;
+            }
+            if event.text == Key.Escape && Ui.about-open {
+                Ui.about-open = false;
+                return accept;
+            }
+            if event.text == Key.Escape && AppsState.menu != 0 {
+                AppsState.menu = 0;
+                return accept;
+            }
+            if event.text == Key.Escape && Ui.sheet-open {
+                Ui.sheet-open = false;
+                return accept;
+            }
+            if Ui.page == Page.effects && !EffectsState.busy && event.modifiers.control {
+                if (event.text == "c" || event.text == "C") && Ui.effects-module == EffectModule.vst {
+                    EffectsState.vst-copy(EffectsState.selected-vst);
+                    return accept;
+                }
+                if (event.text == "v" || event.text == "V") && EffectsState.can-paste {
+                    EffectsState.vst-paste();
+                    return accept;
+                }
+            }
+            if event.text == "m" || event.text == "M" {
+                WindowActions.shortcut-mute-mic();
+                return accept;
+            }
+            reject
+        }
+
+        VerticalLayout {
+            TitleBar { }
+            if Ui.double-monitoring && Ui.page == Page.mixer && !Ui.compact && Ui.banner-text == "": Text {
+                text: "Mic monitored twice. Set headphone balance to 100% PC or mute the mic in the mix you’re listening to.";
+                color: Theme.warn;
+                font-size: Theme.font-small;
+                horizontal-alignment: center;
+                height: 28px;
+            }
+            if Ui.banner-text != "": HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 8px;
+                Banner { text: Ui.banner-text; }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if Ui.compact: CompactMixer { embedded: true; open-main-window => { WindowActions.toggle-compact(); } }
+                // multicat: the "mixer" page is the single main screen (mic + mixes + camera).
+                if !Ui.compact && Ui.page == Page.mixer: HomePage { }
+                if Ui.page == Page.microphone: MicrophonePage { }
+                if Ui.page == Page.effects: EffectsPage { }
+                if Ui.page == Page.settings: SettingsPage { }
+                if Ui.page == Page.welcome: WelcomePage { }
+            }
+        }
+
+        if Ui.toast-visible: Toast {
+            x: (parent.width - self.width) / 2;
+            y: parent.height - self.height - 16px;
+            text: Ui.toast-text;
+            is-error: Ui.toast-is-error;
+        }
+
+        if Ui.about-open: AboutSheet { }
+
+        if SettingsState.whats-new-open: Rectangle {
+            background: Theme.scrim;
+            TouchArea { clicked => { SettingsState.whats-new-open = false; } }
+            Rectangle {
+                width: 420px;
+                height: news.preferred-height;
+                border-radius: Theme.r-sheet;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+                TouchArea { }
+                news := VerticalLayout {
+                    padding: 24px;
+                    spacing: 14px;
+                    Text { text: "What's new in multicat " + AboutState.version; color: Theme.text; font-size: Theme.font-title; font-weight: 650; }
+                    for row in SettingsState.whats-new: VerticalLayout {
+                        spacing: 3px;
+                        Text { text: row.title; color: Theme.text; font-size: Theme.font; font-weight: 650; }
+                        Text { text: row.text; color: Theme.dim; font-size: Theme.font-small; wrap: word-wrap; }
+                    }
+                    HorizontalLayout {
+                        alignment: end;
+                        Button { text: "Got it"; kind: ButtonKind.primary; clicked => { SettingsState.whats-new-open = false; } }
+                    }
+                }
+            }
+        }
+
+        if SettingsState.modal-open: Rectangle {
+            background: Theme.scrim;
+            TouchArea { }
+            Rectangle {
+                width: 380px;
+                height: mcol.preferred-height;
+                border-radius: Theme.r-sheet;
+                background: Theme.raised;
+                border-width: 1px;
+                border-color: Theme.line-strong;
+                mcol := VerticalLayout {
+                    padding: 20px;
+                    spacing: 12px;
+                    Text { text: SettingsState.modal-title; color: Theme.text; font-size: Theme.font-xl; font-weight: 600; }
+                    Text { text: SettingsState.modal-body; color: Theme.dim; font-size: Theme.font; wrap: word-wrap; }
+                    HorizontalLayout {
+                        alignment: end;
+                        spacing: 8px;
+                        if !SettingsState.modal-busy: Button {
+                            text: SettingsState.modal-confirm-label != "" ? @tr("OpenWave" => "Cancel") : @tr("OpenWave" => "Close");
+                            clicked => { SettingsState.modal-close(); }
+                        }
+                        if SettingsState.modal-confirm-label != "" && !SettingsState.modal-busy: Button {
+                            text: SettingsState.modal-confirm-label;
+                            kind: ButtonKind.primary;
+                            clicked => { SettingsState.modal-confirm(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

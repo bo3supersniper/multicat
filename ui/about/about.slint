@@ -1,0 +1,99 @@
+// About multicat: credits OpenWave and shows its MIT license.
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { Ui, SettingsState } from "../state.slint";
+import { Icon, Button, ButtonKind, IconButton } from "../components/basics.slint";
+
+export global AboutState {
+    in property <string> version: "0.1.0";
+    in property <string> upstream-version: "0.1.1";
+    in property <string> license-text;
+    callback open-url(string);
+}
+
+component LinkText inherits Text {
+    in property <string> url;
+    color: ta.has-hover ? Theme.accent.brighter(0.2) : Theme.accent;
+    font-size: Theme.font-small;
+    font-weight: 600;
+    ta := TouchArea { mouse-cursor: pointer; clicked => { AboutState.open-url(root.url); } }
+}
+
+export component AboutSheet inherits Rectangle {
+    background: Theme.scrim;
+    TouchArea { clicked => { Ui.about-open = false; } }
+    Rectangle {
+        width: min(560px, root.width - 48px);
+        height: min(560px, root.height - 48px);
+        border-radius: Theme.r-cat;
+        background: Theme.raised;
+        TouchArea { } // swallow clicks inside the sheet
+        VerticalLayout {
+            padding: 22px;
+            spacing: 14px;
+            HorizontalLayout {
+                spacing: 12px;
+                Image { width: 48px; height: 48px; source: @image-url("../../assets/multicat-icon.png"); image-fit: contain; }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    alignment: center;
+                    Text { text: "multicat"; color: Theme.text; font-size: Theme.font-title; font-weight: 700; }
+                    Text { text: "Version " + AboutState.version; color: Theme.dim; font-size: Theme.font-small; }
+                }
+                IconButton { icon: Icons.x; clicked => { Ui.about-open = false; } }
+            }
+            Text {
+                text: "Wave mic, mixes and Facecam controls on one screen.";
+                color: Theme.text;
+                font-size: Theme.font;
+                wrap: word-wrap;
+            }
+            Rectangle {
+                border-radius: 10px;
+                background: Theme.recessed;
+                VerticalLayout {
+                    padding: 14px;
+                    spacing: 6px;
+                    Text { text: "Built on OpenWave"; color: Theme.text; font-size: Theme.font; font-weight: 650; }
+                    Text {
+                        text: "multicat is a fork of OpenWave " + AboutState.upstream-version + " by heyngra and contributors. All of the audio side (Wave mic control, mixes, routing, virtual devices) comes from OpenWave.";
+                        color: Theme.dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                    LinkText { text: "github.com/heyngra/openwave"; url: "https://github.com/heyngra/openwave"; }
+                    Text {
+                        text: "OpenWave in turn credits protocol work from rikkichy/openwave and OpenXLR. OpenWave and multicat are not affiliated with Elgato.";
+                        color: Theme.faint;
+                        font-size: Theme.font-micro;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Text { text: "OpenWave license (MIT)"; color: Theme.dim; font-size: Theme.font-small; font-weight: 600; }
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: 10px;
+                background: Theme.recessed;
+                clip: true;
+                Flickable {
+                    content-height: lic.preferred-height + 24px;
+                    lic := Text {
+                        x: 12px;
+                        y: 12px;
+                        width: parent.width - 24px;
+                        text: AboutState.license-text;
+                        color: Theme.dim;
+                        font-size: Theme.font-micro;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+            Text {
+                text: "Icons: Lucide (ISC). Font: Inter (OFL).";
+                color: Theme.faint;
+                font-size: Theme.font-micro;
+            }
+        }
+    }
+}

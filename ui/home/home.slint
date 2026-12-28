@@ -1,0 +1,955 @@
+// multicat main screen: microphone | mixer | camera.
+// Every channel holds the icons of the apps playing on it. Drag one to another channel, or click it.
+// In each pair of faders the left one is what you hear and the right one is what the stream hears.
+import { Theme } from "../theme.slint";
+import { Icons } from "../icons.slint";
+import { LineEdit } from "std-widgets.slint";
+import { Ui, MicState, MixerState, CameraState, CamControl, ChannelRow, AppsState, AppSessionRow, AppColumnRow, SettingsState, WindowActions } from "../state.slint";
+import { Icon, AppIcon, Toggle, Slider, Dropdown, Button, ButtonKind } from "../components/basics.slint";
+import { Fader, HMeter } from "../components/audio.slint";
+
+// ---------------------------------------------------------------------------------------------
+// Shared pieces
+
+component Heading inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-xl;
+    font-weight: 650;
+    vertical-alignment: center;
+}
+
+/// Square mute toggle for one mix. Shows the mix colour when live, red when muted.
+component MixButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> muted;
+    in property <color> mix;
+    in property <string> label;
+    callback clicked();
+    width: 32px;
+    height: 30px;
+    border-radius: Theme.r-control;
+    background: root.muted ? Theme.danger : ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+    animate background { duration: Theme.hover; }
+    accessible-role: switch;
+    accessible-checked: !root.muted;
+    accessible-label: root.label;
+    Icon { source: root.icon; tint: root.muted ? #ffffff : root.mix; size: 14px; }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component ValueRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <image> icon;
+    in property <color> value-color: Theme.dim;
+    spacing: 6px;
+    if root.icon.width > 0: Icon { y: (parent.height - self.height) / 2; source: root.icon; tint: Theme.dim; size: 13px; }
+    Text { horizontal-stretch: 1; text: root.label; color: Theme.text; font-size: Theme.font-small; font-weight: 500; vertical-alignment: center; overflow: elide; }
+    Text { text: root.value; color: root.value-color; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Microphone panel
+
+component MicPanel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.r-card;
+    border-width: Theme.glass ? 1px : 0px;
+    border-color: Theme.line-strong;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        Heading { text: "Microphone"; height: 32px; }
+        Text { text: MicState.device-name; color: Theme.dim; font-size: Theme.font-small; overflow: elide; }
+        // Big mute button, like the mic's own touch mute.
+        Rectangle {
+            height: 48px;
+            border-radius: 14px;
+            background: MicState.mic-muted ? Theme.danger : mta.has-hover ? Theme.surface-3 : Theme.surface-2;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: MicState.mic-muted ? "Unmute microphone" : "Mute microphone";
+            HorizontalLayout {
+                alignment: center;
+                spacing: 8px;
+                Icon { y: (parent.height - self.height) / 2; source: MicState.mic-muted ? Icons.mic-off : Icons.mic; tint: MicState.mic-muted ? #ffffff : Theme.accent; size: 16px; }
+                Text { text: MicState.mic-muted ? "Muted" : "Mic is on"; color: MicState.mic-muted ? #ffffff : Theme.text; font-size: Theme.font-small; font-weight: 650; vertical-alignment: center; }
+            }
+            mta := TouchArea { mouse-cursor: pointer; clicked => { MicState.toggle-mic-mute(); } }
+        }
+        HMeter { left: MicState.level-l; right: MicState.level-r; dim: MicState.mic-muted; bar-h: 6px; }
+        if MicState.hardware-available: VerticalLayout {
+            vertical-stretch: 1;
+            spacing: 6px;
+            ValueRow { label: "Gain"; value: MicState.gain-label; icon: Icons.gauge; }
+            // Gain as a long vertical fader: the mic's main control.
+            HorizontalLayout {
+                vertical-stretch: 1;
+                alignment: center;
+                Fader {
+                    value: MicState.gain-norm;
+                    muted: MicState.mic-muted;
+                    accent: Theme.accent;
+                    accessible-label: "Microphone gain";
+                    changed(v) => { MicState.set-gain(v); }
+                }
+            }
+        }
+        if MicState.hardware-available: VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            HorizontalLayout {
+                spacing: 4px;
+                ValueRow {
+                    label: "Headphones";
+                    value: MicState.hp-muted ? "Muted" : MicState.headphones-label;
+                    value-color: MicState.hp-muted ? Theme.danger : Theme.dim;
+                }
+                Rectangle {
+                    width: 20px;
+                    accessible-role: button;
+                    accessible-label: MicState.hp-muted ? "Unmute headphones" : "Mute headphones";
+                    Icon { source: MicState.hp-muted ? Icons.volume-x : Icons.volume-2; tint: MicState.hp-muted ? Theme.danger : hpta.has-hover ? Theme.text : Theme.dim; size: 13px; }
+                    hpta := TouchArea { mouse-cursor: pointer; clicked => { MicState.toggle-hp-mute(); } }
+                }
+            }
+            Slider { value: MicState.headphones-norm; fill: MicState.hp-muted ? Theme.faint : Theme.accent; changed(v) => { MicState.set-headphones(v); } }
+        }
+        if MicState.hardware-available: VerticalLayout {
+            vertical-stretch: 0;
+            spacing: 4px;
+            ValueRow { label: "Mic or PC"; value: round(MicState.pc-mix * 100) + "%"; }
+            Slider { value: MicState.pc-mix; fill: Theme.accent; changed(v) => { MicState.set-pc-mix(v); } }
+        }
+        if !MicState.hardware-available: Text {
+            vertical-stretch: 1;
+            text: MixerState.device-connected ? "This mic has no hardware controls." : "Connect your Wave mic for gain, headphones and monitor balance.";
+            color: Theme.dim;
+            font-size: Theme.font-small;
+            wrap: word-wrap;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Channel strips
+
+/// Opens one of the menus at the bottom left corner of whatever was clicked.
+component Opener inherits TouchArea {
+    in property <int> kind;
+    in property <int> channel;
+    mouse-cursor: pointer;
+    clicked => {
+        AppsState.menu-channel = root.channel;
+        AppsState.menu-x = root.absolute-position.x;
+        AppsState.menu-y = root.absolute-position.y + root.height + 6px;
+        AppsState.menu = root.kind;
+    }
+}
+
+/// An app, wherever it sits. Drag it to a channel, or click it and pick one.
+component AppTile inherits Rectangle {
+    in property <AppSessionRow> app;
+    in property <bool> named;
+    callback moved-to(length, length);
+    callback dropped();
+    private property <length> from-x;
+    private property <length> from-y;
+    private property <bool> held: AppsState.dragging && AppsState.drag-app.index == app.index;
+    height: 32px;
+    border-radius: Theme.r-control;
+    background: ta.has-hover ? Theme.surface-3 : Theme.surface-2;
+    opacity: held ? 0.3 : 1.0;
+    animate background { duration: Theme.hover; }
+    accessible-role: button;
+    accessible-label: root.app.name + ". Choose a channel";
+    accessible-action-default => { open(); }
+    function open() {
+        AppsState.menu-app = root.app.index;
+        AppsState.menu-x = root.absolute-position.x;
+        AppsState.menu-y = root.absolute-position.y + root.height + 6px;
+        AppsState.menu = 1;
+    }
+    HorizontalLayout {
+        padding-left: root.named ? 6px : 5px;
+        padding-right: root.named ? 12px : 5px;
+        spacing: 8px;
+        Rectangle {
+            width: 20px;
+            if root.app.has-icon: AppIcon { source: root.app.icon; size: 20px; }
+            if !root.app.has-icon: Icon { source: Icons.app-window; tint: Theme.dim; size: 16px; }
+        }
+        if root.named: Text { text: root.app.name; color: Theme.text; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: self.pressed ? grabbing : grab;
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                root.from-x = self.mouse-x;
+                root.from-y = self.mouse-y;
+            } else if e.kind == PointerEventKind.up && e.button == PointerEventButton.left {
+                if AppsState.dragging { root.dropped(); } else { root.open(); }
+            } else if e.kind == PointerEventKind.cancel {
+                AppsState.target = -1;
+                AppsState.dragging = false;
+            }
+        }
+        moved => {
+            if !AppsState.dragging && (abs(self.mouse-x - root.from-x) > 6px || abs(self.mouse-y - root.from-y) > 6px) {
+                AppsState.drag-app = root.app;
+                AppsState.menu = 0;
+                AppsState.dragging = true;
+            }
+            if AppsState.dragging {
+                root.moved-to(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+}
+
+component FaderPair inherits HorizontalLayout {
+    in property <string> name;
+    in property <float> you;
+    in property <float> stream;
+    in property <bool> you-muted;
+    in property <bool> stream-muted;
+    callback level(bool, float);
+    callback mute(bool);
+    alignment: center;
+    spacing: 4px;
+    for side in [false, true]: VerticalLayout {
+        width: 32px;
+        spacing: 6px;
+        HorizontalLayout {
+            vertical-stretch: 1;
+            alignment: center;
+            Fader {
+                value: side ? root.stream : root.you;
+                muted: side ? root.stream-muted : root.you-muted;
+                accent: side ? Theme.stream : Theme.monitor;
+                accessible-label: root.name + (side ? ", stream volume" : ", your volume");
+                changed(v) => { root.level(side, v); }
+            }
+        }
+        Text { text: round((side ? root.stream : root.you) * 100); color: Theme.dim; font-size: Theme.font-micro; horizontal-alignment: center; }
+        MixButton {
+            icon: side ? Icons.radio : Icons.headphones;
+            mix: side ? Theme.stream : Theme.monitor;
+            muted: side ? root.stream-muted : root.you-muted;
+            label: root.name + (side ? " on stream" : " for you");
+            clicked => { root.mute(side); }
+        }
+    }
+}
+
+/// One channel: name, the apps playing on it, level, and its two faders.
+component Strip inherits Rectangle {
+    in property <ChannelRow> ch;
+    callback moved-to(length, length);
+    callback dropped();
+    private property <bool> aimed: AppsState.dragging && AppsState.target == ch.index && !ch.hero;
+    private property <int> per-row: max(1, floor((self.width - 12px + 4px) / 34px));
+    private property <int> places: per-row * 2;
+    private property <int> count: AppsState.counts[ch.index];
+    // The last place is always the + button.
+    private property <int> shown: min(count, places - 1);
+    background: aimed ? Theme.monitor-soft : Theme.recessed;
+    border-radius: 14px;
+    border-width: aimed ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: Theme.hover; }
+    VerticalLayout {
+        padding: 6px;
+        padding-bottom: 10px;
+        spacing: 8px;
+        Rectangle {
+            height: 58px;
+            border-radius: Theme.r-control;
+            background: head.has-hover ? Theme.surface-2 : transparent;
+            animate background { duration: Theme.hover; }
+            accessible-role: button;
+            accessible-label: root.ch.name + " options";
+            accessible-action-default => { head.clicked(); }
+            VerticalLayout {
+                alignment: center;
+                spacing: 6px;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 28px;
+                        height: 28px;
+                        border-radius: 9px;
+                        background: root.ch.tint.with-alpha(0.20);
+                        Icon { source: root.ch.icon; tint: Theme.base.light ? root.ch.tint.darker(0.25) : root.ch.tint.brighter(0.15); size: 16px; }
+                    }
+                }
+                Text {
+                    text: root.ch.name;
+                    color: root.ch.available ? Theme.text : Theme.faint;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    horizontal-alignment: center;
+                    overflow: elide;
+                }
+            }
+            head := Opener { kind: 3; channel: root.ch.index; }
+        }
+        // The apps on this channel.
+        Rectangle {
+            height: 68px;
+            if root.ch.hero: Text {
+                width: parent.width;
+                text: "Your voice";
+                color: Theme.faint;
+                font-size: Theme.font-micro;
+                horizontal-alignment: center;
+                wrap: word-wrap;
+            }
+            if !root.ch.hero: Rectangle {
+                width: root.per-row * 34px - 4px;
+                height: 68px;
+                for app in AppsState.apps: Rectangle {
+                    x: mod(app.slot, root.per-row) * 34px;
+                    y: floor(app.slot / root.per-row) * 36px;
+                    width: 30px;
+                    height: 32px;
+                    if app.column == root.ch.index && app.slot < root.shown: AppTile {
+                        width: 30px;
+                        app: app;
+                        moved-to(x, y) => { root.moved-to(x, y); }
+                        dropped => { root.dropped(); }
+                    }
+                }
+                Rectangle {
+                    x: mod(root.shown, root.per-row) * 34px;
+                    y: floor(root.shown / root.per-row) * 36px;
+                    width: 30px;
+                    height: 32px;
+                    border-radius: Theme.r-control;
+                    border-width: 1px;
+                    border-color: add.has-hover ? Theme.dim : Theme.line-strong;
+                    background: add.has-hover ? Theme.surface-2 : transparent;
+                    accessible-role: button;
+                    accessible-label: "Choose apps for " + root.ch.name;
+                    accessible-action-default => { add.clicked(); }
+                    if root.count <= root.shown: Icon { source: Icons.plus; tint: Theme.dim; size: 14px; }
+                    if root.count > root.shown: Text { text: "+" + (root.count - root.shown); color: Theme.dim; font-size: Theme.font-micro; font-weight: 650; }
+                    add := Opener { kind: 2; channel: root.ch.index; }
+                }
+            }
+        }
+        HMeter { left: root.ch.level-l; right: root.ch.level-r; peak: max(root.ch.peak-l, root.ch.peak-r); dim: root.ch.monitor-muted && root.ch.stream-muted; bar-h: 3px; }
+        FaderPair {
+            vertical-stretch: 1;
+            name: root.ch.name;
+            you: root.ch.monitor;
+            stream: root.ch.stream;
+            you-muted: root.ch.monitor-muted;
+            stream-muted: root.ch.stream-muted;
+            level(side, v) => { MixerState.channel-level-changed(root.ch.index, root.ch.virtual-id, side, v); }
+            mute(side) => { MixerState.channel-mute-toggled(root.ch.index, root.ch.virtual-id, side); }
+        }
+    }
+}
+
+/// Where one mix goes. The coloured dot also explains which fader is which.
+component OutputPicker inherits HorizontalLayout {
+    in property <string> label;
+    in property <color> dot;
+    in property <bool> is-stream;
+    in property <[string]> options;
+    in property <int> current;
+    spacing: 8px;
+    Rectangle { y: (parent.height - self.height) / 2; width: 10px; height: 10px; border-radius: 5px; background: root.dot; }
+    Text { text: root.label; color: Theme.text; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
+    Dropdown {
+        width: 168px;
+        h: 32px;
+        menu-width: 260px;
+        options: root.options;
+        current: root.current;
+        selected(i) => {
+            if root.is-stream { MixerState.stream-output-index = i; } else { MixerState.monitor-output-index = i; }
+            MixerState.output-changed(root.is-stream, i);
+        }
+    }
+}
+
+component MixerPanel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.r-card;
+    border-width: Theme.glass ? 1px : 0px;
+    border-color: Theme.line-strong;
+    private property <int> count: max(1, MixerState.order.length);
+    private property <length> stride: clamp((flick.width + 8px) / count, 84px, 140px);
+
+    function aim(x: length, y: length) {
+        AppsState.drag-x = x;
+        AppsState.drag-y = y;
+        let left = x - flick.absolute-position.x;
+        let place = floor((left - flick.content-x) / root.stride);
+        if y >= shelf.absolute-position.y - 6px && y <= shelf.absolute-position.y + shelf.height + 4px && x >= root.absolute-position.x && x <= root.absolute-position.x + root.width {
+            AppsState.target = 0;
+        } else if y >= flick.absolute-position.y && y <= flick.absolute-position.y + flick.height && left >= 0px && left <= flick.width && place < MixerState.order.length && !MixerState.channels[MixerState.order[place]].hero {
+            AppsState.target = MixerState.order[place];
+        } else {
+            AppsState.target = -1;
+        }
+        // Near an edge, bring the next channels into view.
+        if left > flick.width - 40px {
+            flick.content-x = max(min(0px, flick.width - flick.content-width), flick.content-x - 14px);
+        } else if left < 40px {
+            flick.content-x = min(0px, flick.content-x + 14px);
+        }
+    }
+    function drop() {
+        if AppsState.target >= 0 && AppsState.target != AppsState.drag-app.column {
+            AppsState.route-app(AppsState.drag-app.index, AppsState.target);
+        }
+        AppsState.target = -1;
+        AppsState.dragging = false;
+    }
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 32px;
+            spacing: 8px;
+            Heading { text: "Mixer"; }
+            Rectangle { horizontal-stretch: 1; }
+            Rectangle {
+                width: pick.preferred-width;
+                pick := Button { text: "Channels"; icon: Icons.sliders-vertical; kind: ButtonKind.ghost; }
+                Opener { kind: 4; accessible-role: button; accessible-label: "Choose channels"; accessible-action-default => { self.clicked(); } }
+            }
+            Button { text: "Small window"; icon: Icons.minimize-2; kind: ButtonKind.ghost; clicked => { WindowActions.toggle-compact(); } }
+        }
+        // Apps that have no channel yet.
+        shelf := Rectangle {
+            height: 48px;
+            border-radius: 14px;
+            background: AppsState.dragging && AppsState.target == 0 ? Theme.monitor-soft : Theme.recessed;
+            border-width: AppsState.dragging && AppsState.target == 0 ? 2px : 0px;
+            border-color: Theme.accent;
+            animate background { duration: Theme.hover; }
+            clip: true;
+            HorizontalLayout {
+                padding: 8px;
+                padding-left: 14px;
+                spacing: 8px;
+                Text {
+                    text: AppsState.dragging && AppsState.drag-app.column > 0 ? "Drop here to take it off its channel"
+                        : AppsState.apps.length == 0 ? "Apps show up here when they play sound"
+                        : AppsState.loose == 0 ? "Every app has a channel"
+                        : "Drag onto a channel:";
+                    color: Theme.dim;
+                    font-size: Theme.font-small;
+                    vertical-alignment: center;
+                }
+                Flickable {
+                    horizontal-stretch: 1;
+                    interactive: false;
+                    content-width: max(self.width, loose.preferred-width);
+                    loose := HorizontalLayout {
+                        height: parent.height;
+                        alignment: start;
+                        for app in AppsState.apps: HorizontalLayout {
+                            if app.column == 0: HorizontalLayout {
+                                padding-right: 8px;
+                                AppTile {
+                                    named: true;
+                                    app: app;
+                                    moved-to(x, y) => { root.aim(x, y); }
+                                    dropped => { root.drop(); }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            vertical-stretch: 1;
+            spacing: 12px;
+            Rectangle {
+                horizontal-stretch: 1;
+                min-width: 180px;
+                // The wheel moves sideways when not every channel fits.
+                TouchArea {
+                    scroll-event(e) => {
+                        if flick.content-width > flick.width {
+                            flick.content-x = clamp(flick.content-x + (e.delta-x != 0px ? e.delta-x : e.delta-y), flick.width - flick.content-width, 0px);
+                            return accept;
+                        }
+                        reject
+                    }
+                }
+                flick := Flickable {
+                    width: parent.width;
+                    height: parent.height;
+                    interactive: false;
+                    content-width: max(self.width, root.stride * MixerState.order.length - 8px);
+                    for idx[place] in MixerState.order: Strip {
+                        x: place * root.stride;
+                        width: root.stride - 8px;
+                        height: flick.height;
+                        ch: MixerState.channels[idx];
+                        moved-to(x, y) => { root.aim(x, y); }
+                        dropped => { root.drop(); }
+                    }
+                    if MixerState.order.length == 0: Text {
+                        x: 0px;
+                        y: 8px;
+                        width: 260px;
+                        text: MixerState.audio-error != "" ? MixerState.audio-error : "Waiting for audio…";
+                        color: Theme.dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+                if flick.content-width > flick.width + 1px && flick.content-x > flick.width - flick.content-width + 1px: Rectangle {
+                    x: parent.width - 30px;
+                    y: 20px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: Theme.raised;
+                    Icon { source: Icons.chevron-right; tint: Theme.text; size: 15px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { flick.content-x = flick.width - flick.content-width; } }
+                }
+                if flick.content-x < -1px: Rectangle {
+                    x: 4px;
+                    y: 20px;
+                    width: 26px;
+                    height: 26px;
+                    border-radius: 13px;
+                    background: Theme.raised;
+                    Icon { source: Icons.chevron-left; tint: Theme.text; size: 15px; }
+                    TouchArea { mouse-cursor: pointer; clicked => { flick.content-x = 0px; } }
+                }
+            }
+            // Everything together.
+            Rectangle {
+                width: 96px;
+                background: Theme.recessed;
+                border-radius: 14px;
+                VerticalLayout {
+                    padding: 8px;
+                    padding-top: 6px;
+                    padding-bottom: 10px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        height: 58px;
+                        alignment: center;
+                        spacing: 6px;
+                        HorizontalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 28px;
+                                height: 28px;
+                                border-radius: 9px;
+                                background: Theme.surface-3;
+                                Icon { source: Icons.volume-2; tint: Theme.text; size: 16px; }
+                            }
+                        }
+                        Text { text: "Everything"; color: Theme.text; font-size: Theme.font-small; font-weight: 600; horizontal-alignment: center; }
+                    }
+                    Rectangle {
+                        height: 68px;
+                        Text { width: parent.width; text: "All channels together"; color: Theme.faint; font-size: Theme.font-micro; horizontal-alignment: center; wrap: word-wrap; }
+                    }
+                    HMeter { left: MixerState.monitor-l; right: MixerState.monitor-r; dim: MixerState.monitor-muted; bar-h: 3px; }
+                    FaderPair {
+                        vertical-stretch: 1;
+                        name: "Everything";
+                        you: MixerState.monitor-level;
+                        stream: MixerState.stream-level;
+                        you-muted: MixerState.monitor-muted;
+                        stream-muted: MixerState.stream-muted;
+                        level(side, v) => { MixerState.master-level-changed(side, v); }
+                        mute(side) => { MixerState.master-mute-toggled(side); }
+                    }
+                }
+            }
+        }
+        // Which fader is which, and where each mix plays.
+        HorizontalLayout {
+            height: 32px;
+            spacing: 24px;
+            alignment: start;
+            OutputPicker { label: "You hear"; dot: Theme.monitor; is-stream: false; options: MixerState.output-options; current: MixerState.monitor-output-index; }
+            OutputPicker { label: "Stream hears"; dot: Theme.stream; is-stream: true; options: MixerState.stream-output-options; current: MixerState.stream-output-index; }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Menus
+
+component MenuRow inherits Rectangle {
+    in property <string> text;
+    in property <string> note;
+    in property <image> icon;
+    in property <color> tint: Theme.dim;
+    in property <bool> picture;
+    in property <bool> on;
+    in property <bool> enabled: true;
+    callback clicked();
+    height: 36px;
+    border-radius: Theme.r-control;
+    background: ta.has-hover && root.enabled ? Theme.surface-2 : transparent;
+    opacity: root.enabled ? 1 : 0.4;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-checked: root.on;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 10px;
+        if root.icon.width > 0 && !root.picture: Icon { y: (parent.height - self.height) / 2; source: root.icon; tint: root.tint; size: 16px; }
+        if root.icon.width > 0 && root.picture: AppIcon { y: (parent.height - self.height) / 2; source: root.icon; size: 20px; }
+        Text { horizontal-stretch: 1; text: root.text; color: Theme.text; font-size: Theme.font; font-weight: root.on ? 650 : 500; vertical-alignment: center; overflow: elide; }
+        if root.note != "": Text { text: root.note; color: Theme.dim; font-size: Theme.font-small; vertical-alignment: center; }
+        if root.on: Icon { y: (parent.height - self.height) / 2; source: Icons.check; tint: Theme.accent; size: 16px; }
+    }
+    ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component Menus inherits Rectangle {
+    private property <AppSessionRow> app: AppsState.apps[AppsState.menu-app];
+    private property <ChannelRow> ch: MixerState.channels[AppsState.menu-channel];
+    private property <int> kind: AppsState.menu;
+    pure function channel-name(column: int) -> string {
+        column > 0 ? MixerState.channels[column].name : ""
+    }
+    TouchArea { clicked => { AppsState.menu = 0; } }
+    Rectangle {
+        width: 268px;
+        height: min(lines.preferred-height, root.height - 24px);
+        x: clamp(AppsState.menu-x - root.absolute-position.x, 12px, max(12px, root.width - self.width - 12px));
+        y: clamp(AppsState.menu-y - root.absolute-position.y, 12px, max(12px, root.height - self.height - 12px));
+        border-radius: 14px;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.line-strong;
+        drop-shadow-blur: 24px;
+        drop-shadow-offset-y: 8px;
+        drop-shadow-color: Theme.shadow;
+        clip: true;
+        TouchArea { }
+        Flickable {
+            content-height: lines.preferred-height;
+            lines := VerticalLayout {
+                padding: 8px;
+                spacing: 2px;
+                Text {
+                    height: 30px;
+                    width: 240px;
+                    text: root.kind == 1 ? root.app.name + " plays on"
+                        : root.kind == 2 ? "Apps on " + root.ch.name
+                        : root.kind == 3 ? root.ch.name
+                        : "Channels to show";
+                    color: Theme.dim;
+                    font-size: Theme.font-small;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    x: 10px;
+                    overflow: elide;
+                }
+                // Where an app plays
+                if root.kind == 1: VerticalLayout {
+                    for column in AppsState.columns: MenuRow {
+                        text: column.col-index == 0 ? "Windows default" : column.name;
+                        icon: column.icon;
+                        tint: column.col-index == 0 ? Theme.dim : MixerState.channels[column.col-index].tint;
+                        on: root.app.column == column.col-index;
+                        clicked => {
+                            AppsState.route-app(AppsState.menu-app, column.col-index);
+                            AppsState.menu = 0;
+                        }
+                    }
+                    if root.app.hint != "": Text {
+                        width: 232px;
+                        x: 10px;
+                        text: root.app.hint;
+                        color: Theme.dim;
+                        font-size: Theme.font-micro;
+                        wrap: word-wrap;
+                    }
+                }
+                // Which apps are on a channel
+                if root.kind == 2: VerticalLayout {
+                    for app in AppsState.apps: MenuRow {
+                        text: app.name;
+                        icon: app.has-icon ? app.icon : Icons.app-window;
+                        picture: app.has-icon;
+                        on: app.column == AppsState.menu-channel;
+                        note: self.on ? "" : root.channel-name(app.column);
+                        clicked => { AppsState.route-app(app.index, self.on ? 0 : AppsState.menu-channel); }
+                    }
+                    if AppsState.apps.length == 0: Text {
+                        width: 232px;
+                        height: 44px;
+                        x: 10px;
+                        text: "Nothing is playing sound. Start an app and it shows up here.";
+                        color: Theme.dim;
+                        font-size: Theme.font-small;
+                        wrap: word-wrap;
+                    }
+                }
+                // One channel
+                if root.kind == 3: VerticalLayout {
+                    spacing: 2px;
+                    HorizontalLayout {
+                        padding: 6px;
+                        spacing: 6px;
+                        name := LineEdit {
+                            horizontal-stretch: 1;
+                            text: root.ch.name;
+                            accepted(text) => { rename.clicked(); }
+                        }
+                        rename := Button {
+                            text: "Rename";
+                            enabled: name.text != root.ch.name && name.text != "";
+                            clicked => {
+                                if root.ch.virtual-id == "" { MixerState.channel-rename(root.ch.index, name.text); } else { SettingsState.virtual-edit(root.ch.virtual-id, 0, name.text); }
+                                AppsState.menu = 0;
+                            }
+                        }
+                    }
+                    MenuRow { text: "Move left"; icon: Icons.chevron-left; clicked => { MixerState.channel-move(root.ch.index, -1); } }
+                    MenuRow { text: "Move right"; icon: Icons.chevron-right; clicked => { MixerState.channel-move(root.ch.index, 1); } }
+                    if !root.ch.hero: MenuRow { text: "Hide this channel"; icon: Icons.eye-off; clicked => { MixerState.channel-hide-toggled(root.ch.index, root.ch.virtual-id); AppsState.menu = 0; } }
+                }
+                // All channels
+                if root.kind == 4: VerticalLayout {
+                    for idx in MixerState.all-order: Rectangle {
+                        property <ChannelRow> item: MixerState.channels[idx];
+                        height: 38px;
+                        HorizontalLayout {
+                            padding-left: 10px;
+                            padding-right: 8px;
+                            spacing: 10px;
+                            Icon { y: (parent.height - self.height) / 2; source: item.icon; tint: item.tint; size: 16px; }
+                            Text { horizontal-stretch: 1; text: item.name; color: Theme.text; font-size: Theme.font; font-weight: 500; vertical-alignment: center; overflow: elide; }
+                            Toggle {
+                                y: (parent.height - self.height) / 2;
+                                visible: !item.hero;
+                                on: !item.hidden;
+                                accessible-label: "Show " + item.name;
+                                toggled(_) => { MixerState.channel-hide-toggled(item.index, item.virtual-id); }
+                            }
+                        }
+                    }
+                    Text {
+                        width: 232px;
+                        x: 10px;
+                        height: 48px;
+                        text: "Hidden channels keep playing. To change the order, click a channel's name.";
+                        color: Theme.dim;
+                        font-size: Theme.font-micro;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Camera panel
+
+component PreviewMessage inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> text;
+    alignment: center;
+    spacing: 6px;
+    HorizontalLayout { alignment: center; Icon { source: root.icon; tint: Theme.dim; size: 26px; } }
+    if root.title != "": Text { text: root.title; color: Theme.text; font-size: Theme.font; font-weight: 650; horizontal-alignment: center; }
+    Text { text: root.text; color: Theme.dim; font-size: Theme.font-small; horizontal-alignment: center; wrap: word-wrap; }
+}
+
+component CamControlRow inherits VerticalLayout {
+    in property <CamControl> c;
+    in property <int> index;
+    in property <string> label;
+    in property <image> icon;
+    spacing: 4px;
+    HorizontalLayout {
+        spacing: 8px;
+        height: 20px;
+        ValueRow {
+            label: root.label;
+            icon: root.icon;
+            value: root.c.auto ? "Auto" : root.c.label;
+            value-color: root.c.auto ? Theme.accent : Theme.dim;
+        }
+        if root.c.has-auto: Toggle {
+            y: (parent.height - self.height) / 2;
+            on: root.c.auto;
+            accent: Theme.accent;
+            accessible-label: root.label + " auto";
+            toggled(on) => { CameraState.set-auto(root.index, on); }
+        }
+    }
+    // On Auto the camera drives the value, so the slider is faded; dragging it switches to manual.
+    if root.c.has-manual: Slider {
+        opacity: root.c.auto ? 0.35 : 1.0;
+        animate opacity { duration: Theme.hover; }
+        value: root.c.value;
+        fill: root.c.auto ? Theme.faint : Theme.accent;
+        accessible-label: root.c.auto ? root.label + " (auto; drag to set manually)" : root.label;
+        changed(v) => { CameraState.set-value(root.index, v); }
+    }
+}
+
+component CameraPanel inherits Rectangle {
+    background: Theme.surface;
+    border-radius: Theme.r-card;
+    border-width: Theme.glass ? 1px : 0px;
+    border-color: Theme.line-strong;
+    private property <float> aspect: CameraState.frame.width > 0
+        ? CameraState.frame.height / CameraState.frame.width : 9 / 16;
+    private property <[string]> labels: ["Exposure", "White balance", "Focus", "Zoom", "Brightness"];
+    private property <[image]> icons: [Icons.sun, Icons.sun-moon, Icons.circle-dot, Icons.maximize-2, Icons.lightbulb];
+    // Two columns of controls when the panel is wide, one when narrow.
+    private property <bool> wide: root.width > 430px;
+    private property <int> per-row: root.wide ? 2 : 1;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 12px;
+        HorizontalLayout {
+            height: 32px;
+            spacing: 6px;
+            Heading { text: "Camera"; }
+            Text {
+                horizontal-stretch: 1;
+                text: !CameraState.found ? "Not connected"
+                    : root.width < 400px ? (CameraState.preview-on && CameraState.preview-state == 3 ? "Busy" : "")
+                    : !CameraState.preview-on ? CameraState.device-name
+                    : CameraState.preview-state == 2 ? CameraState.device-name + " · Live"
+                    : CameraState.preview-state == 3 ? CameraState.device-name + " · Busy"
+                    : CameraState.device-name;
+                color: Theme.faint;
+                font-size: Theme.font-micro;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            Button {
+                text: "Reset";
+                icon: Icons.rotate-ccw;
+                kind: ButtonKind.ghost;
+                enabled: CameraState.found;
+                clicked => { CameraState.reset(); }
+            }
+            Button {
+                text: "Preview";
+                icon: CameraState.preview-on ? Icons.eye : Icons.eye-off;
+                kind: CameraState.preview-on ? ButtonKind.secondary : ButtonKind.ghost;
+                accessible-label: CameraState.preview-on ? "Turn preview off" : "Turn preview on";
+                clicked => {
+                    CameraState.preview-on = !CameraState.preview-on;
+                    CameraState.set-preview(CameraState.preview-on);
+                }
+            }
+        }
+        // Preview takes the video's shape; hidden entirely when the preview is off.
+        if CameraState.preview-on || !CameraState.found: Rectangle {
+            min-height: 120px;
+            preferred-height: self.width * root.aspect;
+            max-height: self.width * root.aspect;
+            border-radius: Theme.r-control;
+            clip: true;
+            background: Theme.recessed;
+            if CameraState.found && CameraState.preview-state == 2: Image {
+                width: parent.width;
+                height: parent.height;
+                source: CameraState.frame;
+                image-fit: contain;
+            }
+            if !CameraState.found: PreviewMessage { width: parent.width - 32px; icon: Icons.video-off; text: "No camera found. Plug in the Facecam."; }
+            if CameraState.found && CameraState.preview-state == 3: PreviewMessage {
+                width: parent.width - 32px;
+                icon: Icons.moon-star;
+                title: "Camera is busy";
+                text: "Another app is using it. Settings below still apply.";
+            }
+            if CameraState.found && CameraState.preview-state <= 1: PreviewMessage { width: parent.width - 32px; icon: Icons.video; text: "Starting preview…"; }
+        }
+        // Only the controls this camera supports (a fixed-focus Facecam has no Focus).
+        VerticalLayout {
+            spacing: 12px;
+            for row in ceil(CameraState.visible.length / root.per-row): HorizontalLayout {
+                spacing: 18px;
+                CamControlRow {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    index: CameraState.visible[row * root.per-row];
+                    c: CameraState.controls[self.index];
+                    label: root.labels[self.index];
+                    icon: root.icons[self.index];
+                }
+                if root.wide && row * 2 + 1 < CameraState.visible.length: CamControlRow {
+                    horizontal-stretch: 1;
+                    preferred-width: 0px;
+                    index: CameraState.visible[row * 2 + 1];
+                    c: CameraState.controls[self.index];
+                    label: root.labels[self.index];
+                    icon: root.icons[self.index];
+                }
+                if root.wide && row * 2 + 1 >= CameraState.visible.length: Rectangle { horizontal-stretch: 1; preferred-width: 0px; }
+            }
+        }
+        Rectangle { vertical-stretch: 1; }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+
+export component HomePage inherits Rectangle {
+    // The camera panel grows with the window while the preview is on, and slims down to
+    // just its controls when the preview is off, giving the mixer the room.
+    private property <length> camera-width: CameraState.preview-on && CameraState.found
+        ? clamp(root.width * 0.27, 280px, 520px)
+        : clamp(root.width * 0.20, 250px, 300px);
+    HorizontalLayout {
+        padding: 12px;
+        padding-top: 0px;
+        spacing: 12px;
+        MicPanel { width: 184px; }
+        MixerPanel { horizontal-stretch: 1; }
+        CameraPanel {
+            width: root.camera-width;
+            animate width { duration: Theme.sheet; easing: ease-in-out; }
+        }
+    }
+    if AppsState.menu != 0: Menus { }
+    // The app being dragged follows the pointer.
+    if AppsState.dragging: Rectangle {
+        x: AppsState.drag-x - root.absolute-position.x - 20px;
+        y: AppsState.drag-y - root.absolute-position.y - 18px;
+        width: held.preferred-width;
+        height: 36px;
+        border-radius: Theme.r-control;
+        background: Theme.raised;
+        border-width: 1px;
+        border-color: Theme.accent;
+        drop-shadow-blur: 16px;
+        drop-shadow-offset-y: 5px;
+        drop-shadow-color: Theme.shadow;
+        held := HorizontalLayout {
+            padding-left: 8px;
+            padding-right: 14px;
+            spacing: 8px;
+            Rectangle {
+                width: 20px;
+                if AppsState.drag-app.has-icon: AppIcon { source: AppsState.drag-app.icon; size: 20px; }
+                if !AppsState.drag-app.has-icon: Icon { source: Icons.app-window; tint: Theme.text; size: 16px; }
+            }
+            Text { text: AppsState.drag-app.name; color: Theme.text; font-size: Theme.font-small; font-weight: 600; vertical-alignment: center; }
+        }
+    }
+}
